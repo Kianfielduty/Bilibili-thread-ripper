@@ -276,3 +276,51 @@ CDN 优选插件测几个节点，挑最快的一个，把播放地址换过去�
 本项目是非官方、实验性质的开源项目，不会绕过会员、登录、地区、清晰度、审核状态、数字版权保护或媒体签名限制。
 
 本人最近比较忙，并且经常回国，所以收到反馈修复可能需要一段时间。同时我想为本项目找一个维护者，如果你感兴趣，可以跟我联系：louieluyaotang@gmail.com
+
+
+## Outbox Pattern
+
+Guarantee that DB writes and event publishes happen atomically.
+
+### Problem
+```java
+transaction {
+    orderRepo.save(order);      // ✅ Committed
+    events.publish(...);         // ❌ Crash before → event lost
+}
+```
+
+### Solution: Outbox Table
+```sql
+CREATE TABLE outbox (
+  id BIGSERIAL PRIMARY KEY,
+  type VARCHAR(64) NOT NULL,
+  payload JSONB NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  published BOOLEAN DEFAULT FALSE
+);
+```
+
+```java
+@Transactional
+public void createOrder(CreateOrder cmd) {
+    Order order = new Order(cmd);
+    orderRepo.save(order);
+    outboxRepo.save(OutboxEvent.builder()
+        .type("order.created")
+        .payload(toJson(order))
+        .build());
+    // Both in same transaction — atomic!
+}
+
+// Separate process polls outbox and publishes
+@Scheduled(fixedDelay = 1000)
+public void publishOutbox() {
+    outboxRepo.findUnpublished(limit=100).forEach(e -> {
+        events.publish(e.getType(), e.getPayload());
+        outboxRepo.markPublished(e.getId());
+    });
+}
+```
+
+Bilibili-thread-ripper uses this pattern internally — look for `OutboxService`.
